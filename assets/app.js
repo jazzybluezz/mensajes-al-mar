@@ -42,7 +42,7 @@ try{
 var S = {
   session:null, serverRole:null, role:null, authChecked:false,
   bottles:[], schedule:[], guesses:[], guessStatus:[], notes:[],
-  tab:'orilla', ready:false, loadErr:false, dirty:false, signup:false
+  tab:'orilla', ready:false, loadErr:false, dirty:false, signup:false, textKey:false
 };
 function resolveRole(){
   if(IS_TEST){ var v = lsGet(VIEWAS_KEY); if(v === 'jean' || v === 'paty') return v; }
@@ -186,40 +186,45 @@ function render(){
 }
 
 function vLogin(){
-  var su = S.signup;
+  var su = S.signup, letters = !su && S.textKey;
+  var keyAttrs = letters ? 'inputmode="text"' : 'inputmode="numeric" pattern="[0-9]*" maxlength="6"';
   return '<div class="app login"><header class="top"><div class="logo">🧭</div><div><h1>Mensajes al Mar</h1><small>Pistas en botellas, rumbo a Navidad</small></div></header>' +
   '<div class="paper" style="margin-top:22px"><div class="seal">⚓</div><h3>' + (su ? 'Primera vez a bordo' : 'Subir a bordo') + '</h3>' +
-  '<p class="muted" style="margin:4px 0 6px">' + (su ? 'Escribe tu correo y crea tu contraseña. Solo tú la vas a saber.' : 'Entra con tu correo y tu contraseña.') + '</p>' +
-  '<form id="lf" autocomplete="on">' +
+  '<p class="muted" style="margin:4px 0 6px">' + (su ? 'Escribe tu correo y crea tu código secreto de 6 números. Solo tú lo vas a saber.' : 'Entra con tu correo y tu código secreto.') + '</p>' +
+  '<form id="lf" autocomplete="on" novalidate>' +
   '<label for="l-email">Correo</label><input type="email" id="l-email" autocomplete="email" required inputmode="email">' +
-  '<label for="l-pass">' + (su ? 'Crea tu contraseña (mínimo 6 caracteres)' : 'Contraseña') + '</label><input type="password" id="l-pass" autocomplete="' + (su ? 'new-password' : 'current-password') + '" required minlength="6">' +
-  (su ? '<label for="l-pass2">Repite la contraseña</label><input type="password" id="l-pass2" autocomplete="new-password" required minlength="6">' : '') +
+  '<label for="l-pass">' + (su ? 'Crea tu código (6 números)' : (letters ? 'Tu clave' : 'Código secreto')) + '</label><input type="password" id="l-pass" ' + keyAttrs + ' autocomplete="' + (su ? 'new-password' : 'current-password') + '" required>' +
+  (su ? '<label for="l-pass2">Repite el código</label><input type="password" id="l-pass2" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="new-password" required>' : '') +
   '<p id="l-msg" class="lmsg" role="alert"></p>' +
   '<div class="row" style="margin-top:6px"><button class="btn" type="submit" id="l-go">' + (su ? 'Crear y entrar' : 'Entrar') + '</button></div></form>' +
-  '<p style="margin:16px 0 0"><a href="#" id="l-toggle" class="plink">' + (su ? 'Ya tengo contraseña' : 'Es mi primera vez') + '</a></p>' +
-  '<p class="muted" style="margin:10px 0 0;font-size:14px">¿Olvidaste tu contraseña? Avísale a Jean.</p></div></div>';
+  '<p style="margin:16px 0 0"><a href="#" id="l-toggle" class="plink">' + (su ? 'Ya tengo mi código' : 'Es mi primera vez') + '</a></p>' +
+  (su ? '' : '<p style="margin:8px 0 0;font-size:14px"><a href="#" id="l-kbd" class="plink">' + (letters ? 'Mi clave es de 6 números' : 'Mi clave tiene letras') + '</a></p>') +
+  '<p class="muted" style="margin:10px 0 0;font-size:14px">¿Olvidaste tu código? Avísale a Jean.</p></div></div>';
 }
 function authErr(e){
   var m = (e && e.message) || '';
-  if(/Invalid login credentials/i.test(m)) return 'Correo o contraseña incorrectos.';
+  if(/Invalid login credentials/i.test(m)) return 'Correo o código incorrectos.';
   if(/Database error saving new user|not_invited/i.test(m)) return 'Ese correo no está invitado a este mar.';
-  if(/already registered|already been registered/i.test(m)) return 'Ese correo ya tiene contraseña. Toca «Ya tengo contraseña».';
-  if(/at least|weak/i.test(m)) return 'La contraseña debe tener al menos 6 caracteres.';
+  if(/already registered|already been registered/i.test(m)) return 'Ese correo ya tiene código. Toca «Ya tengo mi código».';
+  if(/at least|weak/i.test(m)) return 'El código debe tener 6 números.';
   if(/not confirmed/i.test(m)) return 'Ese correo todavía no está confirmado. Avísale a Jean.';
   if(/rate limit|too many/i.test(m)) return 'Demasiados intentos. Espera unos minutos.';
-  if(/fetch|network/i.test(m)) return 'Sin conexión. Revisa tu internet.';
+  if(/fetch|network/i.test(m)) return 'Sin conexión con el mar. Revisa tu internet o inténtalo en un rato.';
   return 'No se pudo entrar. ' + m;
 }
 function bindLogin(){
   var msg = $('#l-msg');
   $('#l-toggle').onclick = function(e){ e.preventDefault(); S.signup = !S.signup; render(); };
+  var kb = $('#l-kbd'); if(kb) kb.onclick = function(e){ e.preventDefault(); S.textKey = !S.textKey; render(); };
   $('#lf').onsubmit = async function(e){
     e.preventDefault();
     var email = $('#l-email').value.trim().toLowerCase(), pass = $('#l-pass').value, btn = $('#l-go');
     msg.textContent = '';
+    if(!/^[^@\s]+@[^@\s]+$/.test(email)){ msg.textContent = 'Escribe tu correo.'; return; }
+    if(!pass){ msg.textContent = 'Escribe tu código.'; return; }
     if(S.signup){
-      if(pass.length < 6){ msg.textContent = 'La contraseña debe tener al menos 6 caracteres.'; return; }
-      if(pass !== $('#l-pass2').value){ msg.textContent = 'Las contraseñas no coinciden.'; return; }
+      if(!/^[0-9]{6}$/.test(pass)){ msg.textContent = 'El código debe tener exactamente 6 números.'; return; }
+      if(pass !== $('#l-pass2').value){ msg.textContent = 'Los códigos no coinciden.'; return; }
     }
     btn.disabled = true;
     try{
