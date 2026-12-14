@@ -97,3 +97,6 @@ hr.sep{border:0;border-top:1px dashed rgba(207,239,240,.25);margin:16px 0}
 hr.sep.dark{border-top-color:#b5955a}
 .app.login{padding-top:6vh}
 .paper input[type=file]{color:var(--ink);font-size:15px;width:100%}
+
+.abox{border-top:1px dashed #b5955a;padding:10px 0 4px}
+.abox .date{margin:0}

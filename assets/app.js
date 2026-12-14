@@ -57,11 +57,11 @@ async function refresh(){
   try{
     var w = await sb.rpc('whoami');
     if(w.error) throw w.error;
-    S.serverRole = w.data && w.data.role || null;
+    S.serverRole = w.data && w.data.role || null; S.isAdmin = !!(w.data && w.data.admin);
     if(w.data && w.data.now){ serverOffset = Date.parse(w.data.now) - Date.now(); }
     S.role = resolveRole();
     var res = await Promise.all([
-      sb.from('bottles').select('id,author,slot,arrive_on,body,has_photo,updated_at').eq('env', ENV),
+      sb.from('bottles').select('id,author,slot,arrive_on,available_at,body,has_photo,updated_at').eq('env', ENV),
       sb.from('guesses').select('author,body,updated_at').eq('env', ENV),
       sb.from('notes').select('id,body,created_at').eq('env', ENV).order('created_at', {ascending:false})
     ]);
@@ -70,7 +70,7 @@ async function refresh(){
     if(!IS_TEST){
       var r2 = await Promise.all([ sb.rpc('incoming_schedule', {p_env:ENV}), sb.rpc('guess_status', {p_env:ENV}) ]);
       if(r2[0].error) throw r2[0].error; if(r2[1].error) throw r2[1].error;
-      S.schedule = (r2[0].data || []).map(function(x){ return x.arrive_on; });
+      S.schedule = (r2[0].data || []).map(function(x){ return {arrive_on:x.arrive_on, available_at:x.available_at}; });
       S.guessStatus = (r2[1].data || []).map(function(x){ return x.author; });
     }
     S.loadErr = false;
@@ -139,15 +139,32 @@ function waves(){
 function byDate(a, b){ return a.arrive_on < b.arrive_on ? -1 : 1; }
 function myBottles(){ return S.bottles.filter(function(b){ return b.author === S.role; }).sort(byDate); }
 function incoming(){ return S.bottles.filter(function(b){ return b.author === other(S.role); }).sort(byDate); }
-function todaysBottle(){ var t = todayStr(); return incoming().filter(function(b){ return b.arrive_on === t; })[0] || null; }
+/* Una botella llega: días pasados sí; días futuros no; hoy, cuando se cumple su hora (30 s tras sellarla) */
+function arrived(x){
+  var t = todayStr();
+  if(x.arrive_on < t) return true;
+  if(x.arrive_on > t) return false;
+  if(fakeBase()) return true;
+  return !x.available_at || Date.parse(x.available_at) <= nowMs();
+}
+function todaysBottle(){ var t = todayStr(); return incoming().filter(function(b){ return b.arrive_on === t && arrived(b); })[0] || null; }
 function shelfBottles(){ var t = todayStr(); return incoming().filter(function(b){ return b.arrive_on < t; }); }
-function scheduleDates(){ return IS_TEST ? incoming().map(function(b){ return b.arrive_on; }) : S.schedule.slice().sort(); }
+function scheduled(){ return IS_TEST ? incoming().map(function(b){ return {arrive_on:b.arrive_on, available_at:b.available_at}; }) : S.schedule.slice().sort(function(a, b){ return a.arrive_on < b.arrive_on ? -1 : 1; }); }
+function scheduleDates(){ return scheduled().map(function(x){ return x.arrive_on; }); }
 function upcoming(){ var t = todayStr(); return scheduleDates().filter(function(d){ return d > t; }); }
+function approaching(){ var t = todayStr(); return scheduled().filter(function(x){ return x.arrive_on === t && !arrived(x); })[0] || null; }
+function nextArrivalMs(){
+  var t = todayStr(), best = null;
+  scheduled().concat(myBottles()).forEach(function(x){
+    if(x.arrive_on === t && !arrived(x) && x.available_at){ var ms = Date.parse(x.available_at); if(best === null || ms < best) best = ms; }
+  });
+  return best;
+}
 function guessOf(r){ return S.guesses.filter(function(g){ return g.author === r; })[0] || null; }
 function hasGuessed(r){ return IS_TEST ? !!guessOf(r) : S.guessStatus.indexOf(r) >= 0; }
 function revealed(){ return todayStr() >= REVEAL; }
-function minArrive(){ if(IS_TEST) return LAUNCH; var tm = addDays(todayStr(), 1); return tm > LAUNCH ? tm : LAUNCH; }
-function canEdit(b){ return IS_TEST ? todayStr() < b.arrive_on : todayStr() < b.arrive_on; }
+function minArrive(){ if(IS_TEST) return LAUNCH; var t = todayStr(); return t > LAUNCH ? t : LAUNCH; }
+function canEdit(b){ return !arrived(b); }
 
 /* ====== render ====== */
 var modalOpen = false;
@@ -182,6 +199,7 @@ function render(){
   h += '<main>' + ({orilla:vOrilla, taller:vTaller, repisa:vRepisa, cofre:vCofre})[S.tab]() + '</main></div>';
   h += '<nav class="tabs"><div class="in">' + [['orilla','🌊','Orilla'],['taller','✒️','Taller'],['repisa','🗄️','Repisa'],['cofre','🏴‍☠️','Cofre']].map(function(x){ return '<button data-tab="' + x[0] + '" class="' + (S.tab === x[0] ? 'on' : '') + '"><span>' + x[1] + '</span>' + x[2] + '</button>'; }).join('') + '</div></nav>';
   root.innerHTML = h;
+  S.nextFlip = nextArrivalMs();
   bind(); tick();
 }
 
@@ -236,13 +254,16 @@ function bindLogin(){
     }catch(err){ msg.textContent = authErr(err); btn.disabled = false; }
   };
 }
-async function logout(){ closeModal(); try{ await sb.auth.signOut(); }catch(e){} lsSet(VIEWAS_KEY, null); S.signup = false; S.ready = false; S.serverRole = null; S.role = null; S.bottles = []; S.notes = []; S.guesses = []; render(); }
+async function logout(){ closeModal(); try{ await sb.auth.signOut(); }catch(e){} lsSet(VIEWAS_KEY, null); S.signup = false; S.tab = 'orilla'; S.isAdmin = false; S.ready = false; S.serverRole = null; S.role = null; S.bottles = []; S.notes = []; S.guesses = []; render(); }
 
 function vOrilla(){
   var me = S.role, o = other(me), b = todaysBottle(), up = upcoming(), h = '';
   if(b){
     h += '<div class="sea"><div class="sun"></div>' + waves() + '<div class="bottle-wrap" id="today-btl">' + bottleSVG('glow') + '</div><div class="cap">Una botella de ' + esc(NAMES[o]) + ' llegó a la orilla</div></div>';
     h += '<div class="card" style="text-align:center"><div class="muted">El mar se la llevará en</div><div class="count" id="cd">--:--:--</div><p class="muted" style="margin:6px 0 14px">Después quedará guardada en tu repisa.</p><button class="btn" id="open-today">Abrir botella</button></div>';
+  }else if(approaching()){
+    h += '<div class="sea"><div class="sun"></div>' + waves() + '<div class="bottle-wrap" style="top:58%;opacity:.75">' + bottleSVG('still') + '</div><div class="cap">Una botella de ' + esc(NAMES[o]) + ' se acerca a la orilla…</div></div>';
+    h += '<div class="card" style="text-align:center"><div class="muted">Llega en</div><div class="count" id="cdp">--</div></div>';
   }else{
     h += '<div class="sea night"><div class="sun" style="background:#e9eefb;opacity:.7;width:60px;height:60px"></div>' + waves() + '<div class="cap" style="bottom:70px;font-size:19px">Hoy el mar está en calma.<br>No hay botellas nuevas.</div></div>';
   }
@@ -257,7 +278,7 @@ function vOrilla(){
 }
 
 function vTaller(){
-  var me = S.role, h = '<div class="card"><h2>Taller de botellas</h2><p class="muted">Escribe hasta ' + MAX + ' pistas para ' + esc(NAMES[other(me)]) + '. Cada botella llega un día distinto, entre el ' + esc(fmtShort(LAUNCH)) + ' y el ' + esc(fmtShort(LAST_DAY)) + '. Puedes cambiarla hasta el día anterior a su llegada.</p></div><div class="shelf">';
+  var me = S.role, h = '<div class="card"><h2>Taller de botellas</h2><p class="muted">Escribe hasta ' + MAX + ' pistas para ' + esc(NAMES[other(me)]) + '. Cada botella llega un día distinto, entre el ' + esc(fmtShort(LAUNCH)) + ' y el ' + esc(fmtShort(LAST_DAY)) + '. Puedes cambiarla hasta que llegue. Si eliges hoy, llega a la orilla 30 segundos después de sellarla.</p></div><div class="shelf">';
   for(var n = 1; n <= MAX; n++){
     var b = myBottles().filter(function(x){ return x.slot === n; })[0];
     if(b){
@@ -375,7 +396,7 @@ function editor(n){
   var photo = cur && cur.has_photo ? 'keep' : null;
   var minD = minArrive();
   var ov = openModal('<div class="paper"><div class="seal">🍾</div><h3>Botella ' + n + ' para ' + esc(NAMES[other(me)]) + '</h3><p class="muted" style="margin:0 0 6px">Escribe una pista sin decir el regalo directamente.</p>' +
-    '<label for="e-date">¿Qué día debe llegar a la orilla?</label><input type="date" id="e-date" min="' + minD + '" max="' + LAST_DAY + '" value="' + esc(cur ? cur.arrive_on : '') + '">' +
+    '<label for="e-date">¿Qué día debe llegar a la orilla?</label><input type="date" id="e-date" min="' + minD + '" max="' + LAST_DAY + '" value="' + esc(cur ? cur.arrive_on : '') + '">' + '<p class="muted" style="margin:4px 0 0;font-size:14px">Si eliges hoy, llega 30 segundos después de sellarla.</p>' +
     '<label for="e-text">La pista</label><textarea id="e-text" maxlength="600" placeholder="Es algo que…">' + esc(cur ? cur.body : '') + '</textarea>' +
     '<label>Una foto (opcional)</label><div id="e-ph"></div><input type="file" id="e-file" accept="image/*" style="margin-top:8px">' +
     '<div class="row" style="margin-top:18px;justify-content:space-between"><button class="btn red" id="e-save">Sellar botella</button><button class="btn ghost dark" data-close>Cancelar</button></div>' +
@@ -396,7 +417,7 @@ function editor(n){
     if(d < minD){ toast('Tiene que llegar desde el ' + fmtShort(minD) + ' en adelante'); return; }
     if(myBottles().some(function(x){ return x.slot !== n && x.arrive_on === d; })){ toast('Ya tienes otra botella ese día. Elige uno distinto.'); return; }
     var btn = $('#e-save', ov); btn.disabled = true; btn.textContent = 'Sellando…';
-    DB.saveBottle(n, d, tx, photo).then(function(){ closeModal(true); toast('Botella sellada. ¡A navegar!'); return refresh(); }).catch(function(e){ btn.disabled = false; btn.textContent = 'Sellar botella'; fail(e); });
+    DB.saveBottle(n, d, tx, photo).then(function(){ closeModal(true); toast(d === todayStr() ? 'Botella sellada. Llega a la orilla de ' + NAMES[other(me)] + ' en 30 segundos.' : 'Botella sellada. ¡A navegar!'); return refresh(); }).catch(function(e){ btn.disabled = false; btn.textContent = 'Sellar botella'; fail(e); });
   };
   var del = $('#e-del', ov);
   if(del) del.onclick = function(e){
@@ -409,8 +430,40 @@ function editor(n){
 function account(){
   var email = S.session && S.session.user && S.session.user.email || '';
   var ov = openModal('<div class="paper"><div class="seal">⚓</div><h3>' + esc(NAMES[S.serverRole] || 'Tripulante') + '</h3><p class="muted">' + esc(email) + '</p>' +
+    (S.isAdmin ? '<button class="btn small" id="a-all" style="margin-top:6px">Ver todas las botellas</button><p class="muted" style="font-size:14px;margin:6px 0 0">Solo tu cuenta puede ver esto.</p>' : '') +
     '<div class="row" style="margin-top:14px;justify-content:space-between"><button class="btn red small" id="a-out">Cerrar sesión</button><button class="btn ghost dark small" data-close>Volver</button></div></div>');
   $('#a-out', ov).onclick = logout;
+  var aa = $('#a-all', ov); if(aa) aa.onclick = adminView;
+}
+
+/* ====== vista de capitán: todas las botellas (solo admin; el servidor lo hace cumplir) ====== */
+function arrivalLabel(b){
+  if(arrived(b)) return 'Ya llegó · ' + fmtShort(b.arrive_on);
+  if(b.arrive_on === todayStr() && b.available_at){ var s = Math.max(0, Math.ceil((Date.parse(b.available_at) - nowMs()) / 1000)); return 'Llega hoy en ' + s + ' s'; }
+  return 'Llega el ' + fmtDate(b.arrive_on);
+}
+function adminView(){
+  if(!S.isAdmin) return;
+  var h = '<div class="paper"><div class="seal">🗝️</div><h3>Todas las botellas</h3><p class="muted">' + (IS_TEST ? 'Versión de prueba.' : 'Juego real.') + ' Solo tú puedes ver esta lista.</p>';
+  ['paty', 'jean'].forEach(function(r){
+    var list = S.bottles.filter(function(b){ return b.author === r; }).sort(byDate);
+    h += '<h3 style="font-size:24px;margin-top:16px">De ' + esc(NAMES[r]) + ' para ' + esc(NAMES[other(r)]) + '</h3>';
+    if(!list.length) h += '<p class="muted">Todavía no hay botellas.</p>';
+    list.forEach(function(b){
+      h += '<div class="abox"><div class="date">' + esc(arrivalLabel(b)) + '</div><div class="txt" style="font-size:23px">' + esc(b.body) + '</div>' +
+        (b.has_photo ? '<div data-aph="' + esc(b.id) + '"><a href="#" class="plink" data-aphl="' + esc(b.id) + '">Ver foto</a></div>' : '') + '</div>';
+    });
+  });
+  h += '<div class="row" style="margin-top:16px;justify-content:flex-end"><button class="btn ghost dark small" data-close>Cerrar</button></div></div>';
+  var ov = openModal(h);
+  ov.querySelectorAll('[data-aphl]').forEach(function(l){
+    l.onclick = function(e){
+      e.preventDefault();
+      var id = l.getAttribute('data-aphl'), b = S.bottles.filter(function(x){ return x.id === id; })[0], box = l.parentNode;
+      if(!b) return; box.textContent = 'Cargando la foto…';
+      getPhoto(b).then(function(p){ box.textContent = ''; if(p){ var im = document.createElement('img'); im.className = 'ph'; im.alt = ''; im.src = p; box.appendChild(im); } else box.textContent = 'Sin foto.'; }).catch(function(){ box.textContent = 'No se pudo cargar la foto.'; });
+    };
+  });
 }
 
 /* ====== camarote del capitán (solo en la versión de prueba) ====== */
@@ -437,6 +490,9 @@ function captain(){
 var lastDay = '';
 function tick(){
   var c = $('#cd'); if(c) c.textContent = hms(endOfDayMs() - nowMs());
+  var cp = $('#cdp'), ap = approaching();
+  if(cp && ap && ap.available_at){ var s = Math.max(0, Math.ceil((Date.parse(ap.available_at) - nowMs()) / 1000)); cp.textContent = s + ' s'; }
+  if(S.nextFlip && nowMs() >= S.nextFlip + 1000){ S.nextFlip = null; refresh(); setTimeout(refresh, 4000); }
   var c2 = $('#cd2'); if(c2){ var ms = Date.parse(REVEAL + 'T00:00:00-05:00') - nowMs(); var d = Math.floor(ms / 86400000); c2.textContent = (ms > 0 ? d + ' d ' + hms(ms - d * 86400000) : '¡ya!'); }
 }
 setInterval(function(){
